@@ -112,17 +112,34 @@ test('admission protects bootstrap and actions, including forged forwarding head
   assert.equal((await f.request('/client.js', {}, {}, 'GET')).body, '/* bootstrap */');
 });
 
-test('registered route reuses its admitted Peer without legacy readmission', async t => {
-  const peer = { id: 'owner', signal: new AbortController().signal };
+test('modern route retains only the admitted Peer using a bounded logical carrier', async t => {
+  const peerController = new AbortController();
+  const peer = { id: 'owner', signal: peerController.signal };
+  const leases = [];
+  let admission = { peer };
   let route;
   let tap;
   let teardown;
   await apply({
-    connection: { admit: () => assert.fail('must not reauthenticate a preadmitted request') },
+    connection: { admit: facts => {
+      assert.equal(facts.method, 'POST');
+      assert.equal(facts.url, 'http://x' + BASE + '/open');
+      assert.equal(facts.socket, undefined);
+      assert.equal(facts.headers.cookie, 'dsh-auth-test=one');
+      assert.equal(facts.headers.origin, 'http://dsh.test');
+      assert.equal(facts.signal.aborted, false);
+      leases.push(facts.signal);
+      return admission;
+    } },
     typertGateway: {},
     webServer: {
       register(r) { route = r; return () => {}; },
       tapIndex(fn) { tap = fn; return () => {}; },
+    },
+    get(name) { return name === 'connection.authentication' ? {} : undefined; },
+    inject(names, activate) {
+      assert.deepEqual(names, ['connection.authentication']);
+      activate(this);
     },
     effect(fn) { teardown = fn(); },
   });
@@ -130,23 +147,65 @@ test('registered route reuses its admitted Peer without legacy readmission', asy
   assert.equal(route.auth, 'required');
   assert.equal(route.path, BASE);
   assert.match(tap('<head></head>'), /api\/http-transport\/client.js/);
-  const server = http.createServer((req, res) => { void route.handler(req, res, peer); });
+  const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    sockets.add(req.socket);
+    void route.handler(req, res, peer);
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  const base = 'http://127.0.0.1:' + server.address().port + BASE;
+  const proxy = http.createServer((req, res) => {
+    const upstream = http.request({
+      host: '127.0.0.1', port: server.address().port, method: req.method, path: req.url,
+      agent: false, headers: { ...req.headers, connection: 'close' },
+    }, reply => {
+      res.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on('error', () => res.destroy());
+    req.pipe(upstream);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  t.after(async () => {
+    proxy.closeAllConnections();
+    server.closeAllConnections();
+    await Promise.all([proxy, server].map(listener => new Promise(resolve => listener.close(resolve))));
+  });
+  const base = 'http://127.0.0.1:' + proxy.address().port + BASE;
   const post = (path, data) => fetch(base + path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    method: 'POST', headers: { 'Content-Type': 'application/json',
+      Cookie: 'dsh-auth-test=one', Origin: 'http://dsh.test' }, body: JSON.stringify(data),
   });
   const script = await fetch(base + '/client.js');
   assert.equal(script.status, 200);
   assert.match(await script.text(), /__DSH_TRANSPORT__/);
+  assert.equal(leases.length, 0);
   const opened = await post('/open', {});
   assert.equal(opened.status, 200);
   const { sessionId } = await opened.json();
+  assert.equal(leases.length, 1);
+  assert.equal(leases[0].aborted, false);
   const closed = await post('/close', { sessionId });
   assert.equal(closed.status, 200);
   await closed.json();
+  assert.equal(leases.length, 1);
+  assert.equal(leases[0].aborted, true);
+  assert.equal(sockets.size, 3, 'script, open, close must use separate upstream sockets');
+
+  admission = { peer: { ...peer } };
+  assert.equal((await post('/open', {})).status, 401);
+  assert.equal(leases[1].aborted, true);
+  admission = { rejection: 403 };
+  assert.equal((await post('/open', {})).status, 403);
+  assert.equal(leases[2].aborted, true);
+
+  admission = { peer };
+  assert.equal((await post('/open', {})).status, 200);
+  peerController.abort();
+  assert.equal(leases[3].aborted, true);
+  assert.equal((await post('/open', {})).status, 401);
+  assert.equal(leases.length, 4);
 });
 
 test('sessions bind to authenticated cookie and Host but tolerate unrelated cookie rotation', async t => {

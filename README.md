@@ -9,8 +9,8 @@ WebSocket-to-HTTP long polling for the native DeepSeek Harness Web GUI. One poll
 | 显示名称 | WebSocket 转 HTTP |
 | 插件 ID／组件 ID | `dsh-websocket2http` |
 | 作者 | [ZotinColin／wlyzqm](https://github.com/wlyzqm) |
-| 当前版本 | `0.1.5` |
-| 已验证 DSH | `0.2.1-rc.2`、`0.2.1-rc.5`、`0.3.0-rc.3` |
+| 当前版本 | `0.1.6` |
+| 已验证 DSH | `0.2.1-rc.2`、`0.2.1-rc.5`、`0.2.2-rc.5`、`0.3.0-rc.3` |
 | Node.js | 22 或更高版本 |
 | 许可证 | [MIT](./LICENSE) |
 
@@ -22,7 +22,7 @@ WebSocket-to-HTTP long polling for the native DeepSeek Harness Web GUI. One poll
 dsh plugin --profile web add github:wlyzqm/DSH-WebSocket2HTTP#main
 ```
 
-安装后重启正在运行的 DSH Web 服务，再刷新浏览器。使用其他 profile 时，将 `web` 换成对应名称。直接安装开发分支可使用 `github:wlyzqm/DSH-WebSocket2HTTP`。
+已有安装也可用同一命令更新。安装或更新后重启正在运行的 DSH Web 服务，再刷新浏览器。使用其他 profile 时，将 `web` 换成对应名称。直接安装开发分支可使用 `github:wlyzqm/DSH-WebSocket2HTTP`。
 
 GitHub 来源安装流程已在另一台运行 Node.js 24 的独立服务器上验证（记录基于 v0.1.1）；见[GitHub 在线安装验收记录](./docs/GITHUB-INSTALL-VERIFICATION.md)。
 
@@ -55,9 +55,9 @@ GitHub 来源安装流程已在另一台运行 Node.js 24 的独立服务器上�
 
 ## 代理与认证
 
-代理需要允许同源 HTTPS GET/POST，读超时应大于 20 秒。反代继续指向原 DSH Web 端口，不需要开放新端口。部署者如有更短的代理超时，可以调整 `host.js` 的 `pollMs` 默认值并重启。
+代理需要允许同源 HTTPS GET/POST，读超时应大于 20 秒。DSH `0.3.0-rc.3` 请使用本插件 `0.1.6` 或更新版本；Nginx 无需启用上游 TCP 连接复用。反代继续指向原 DSH Web 端口，不需要开放新端口。部署者如有更短的代理超时，可以调整 `host.js` 的 `pollMs` 默认值并重启。
 
-新增接口先调用 `ctx.connection.admit()`，保留原生 Cookie、Host/Origin 与 Peer 校验。传输会话额外绑定认证 Cookie 和 authority；只有 sessionId 而没有有效认证不能访问。插件不会设置 `ownsHost`，也不会新增 localhost 免密规则。
+DSH 0.3 由 WebServer 逐请求认证；创建 HTTP 会话时以会话的取消信号向宿主登记同一个已认证 Peer，不绑定某条代理 TCP 连接。关闭、空闲回收或卸载会解除登记，宿主撤销 Peer 时仍会立即关闭传输会话。DSH 0.2 保留原有 admission 路径。后续请求仍检查同一个 Peer、认证 Cookie 和 Host，只有 sessionId 而没有有效认证不能访问。插件不会设置 `ownsHost`，也不会新增 localhost 免密规则。
 
 HTTP 后端经 HTTPS 反代时，建议按[官方公网部署要求](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/public-deployments.md)配置来源与 Cookie，并避免把含启动令牌的 URL 写入访问日志。
 
@@ -82,7 +82,7 @@ dsh plugin --profile web add "link:$PWD"
 
 修改后重启 DSH，再刷新页面。测试使用 Node 内置测试框架和虚拟或本机 HTTP 服务，无需模型凭证。
 
-当前通过 31 项自动测试，包括真实 HTTP 承载 3 MiB 快照、并发突发数据与黑洞请求超时的回归联调；另已完成在浏览器 WebSocket 构造器被阻断条件下的公网 HTTPS 界面、真实终端双向传输、取消和服务重启恢复验证。详见[验收说明](./docs/VERIFICATION.md)。模型回复没有作为此次验收的一部分。
+当前通过 32 项自动测试，包括 3 MiB 快照、黑洞请求超时和不复用上游连接的反代回归。另在独立环境用 Nginx 和禁用 WebSocket 的 Chromium 验证了 DSH 0.3 的真实终端双向传输和重连。详见[验收说明](./docs/VERIFICATION.md)。模型回复没有作为此次验收的一部分。
 
 ## 停用或卸载
 

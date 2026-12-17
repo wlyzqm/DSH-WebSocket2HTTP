@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 export const BASE = '/api/http-transport';
+const VERSION = '0.1.6';
 const BODY_LIMIT = 1024 * 1024;
 const QUEUE_LIMIT = 2 * 1024 * 1024;
 const FRAME_LIMIT = 32 * 1024 * 1024;
@@ -108,28 +109,50 @@ export class HttpTransport {
       const admission = admittedPeer === undefined ? this.connection.admit(req) : { peer: admittedPeer };
       if (admittedPeer?.signal.aborted) return reply(res, 401, { error: 'authentication required or untrusted origin' });
       if ('rejection' in admission) return reply(res, admission.rejection, { error: 'authentication required or untrusted origin' });
-      const action = new URL(req.url, 'http://local').pathname.slice(BASE.length);
+      const target = new URL(req.url ?? '/', 'http://x');
+      const action = target.pathname.slice(BASE.length);
       if (req.method === 'GET' && action === '/client.js') {
         return reply(res, 200, script, 'text/javascript; charset=utf-8');
       }
       if (req.method === 'GET' && action === '/status') {
-        return reply(res, 200, { mode: 'http-long-poll', version: '0.1.5', ...this.metrics,
+        return reply(res, 200, { mode: 'http-long-poll', version: VERSION, ...this.metrics,
           activeSessions: this.sessions.size,
           activeStreams: [...this.sessions.values()].reduce((n, s) => n + s.streams.size, 0) });
       }
       if (req.method !== 'POST') return reply(res, 405, { error: 'POST required' });
       if (!['/open', '/send', '/poll', '/close'].includes(action)) return reply(res, 404, { error: 'unknown action' });
       const body = await readJson(req);
+      if (admission.peer.signal.aborted || req.socket.destroyed || res.destroyed) {
+        throw fail(401, 'authentication required or untrusted origin');
+      }
       const owner = ownerOf(req, admission.peer);
       if (action === '/open') {
         if (this.sessions.size >= this.maxSessions) throw fail(503, 'transport session capacity reached');
         const session = {
           id: randomBytes(24).toString('base64url'), owner, peer: admission.peer,
+          lease: admittedPeer === undefined ? undefined : new AbortController(),
           streams: new Map(), queue: [], queueBytes: 0, seq: 0, acknowledged: 0,
           lastSeen: Date.now(), closed: false, poll: undefined, writers: new Set(),
         };
+        if (session.lease) {
+          // DSH 0.3's token provider tracks a Node request by its TCP socket.
+          // Admit the same request facts for this logical HTTP carrier, but
+          // give it the session's signal instead of the proxy's socket. The
+          // host still checks the current credential and owns the Peer.
+          try {
+            const retained = this.connection.admit({
+              headers: req.headers, method: req.method, url: target.href, signal: session.lease.signal,
+            });
+            if ('rejection' in retained || retained.peer !== session.peer || session.peer.signal.aborted) {
+              throw fail(retained.rejection ?? 401, 'authentication required or untrusted origin');
+            }
+          } catch (error) {
+            session.lease.abort();
+            throw error;
+          }
+        }
         session.onPeerAbort = () => this.close(session, 'peer-disposed');
-        admission.peer.signal.addEventListener('abort', session.onPeerAbort, { once: true });
+        session.peer.signal.addEventListener('abort', session.onPeerAbort, { once: true });
         this.sessions.set(session.id, session);
         this.metrics.sessionsOpened++;
         return reply(res, 200, { sessionId: session.id });
@@ -300,6 +323,7 @@ export class HttpTransport {
     this.metrics.lastClose = { reason, queuedBytes: session.queueBytes, streams: session.streams.size };
     this.sessions.delete(session.id);
     session.peer.signal.removeEventListener('abort', session.onPeerAbort);
+    session.lease?.abort();
     session.poll?.close(reason);
     this.wakeWriters(session);
     for (const stream of session.streams.values()) {

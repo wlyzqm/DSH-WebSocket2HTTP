@@ -110,3 +110,22 @@ printf 'DSH_HTTP_%s\n' 'DUPLEX_OK'
 本次浏览器验收为本地隔离运行，未改动生产实例，也未重跑此前的公网反代测试。
 
 同一 Chromium 冒烟也在官方 npm `@deepseek-ai/dsh@0.2.1-rc.5` 的独立实例中通过：未登录 401，登录后脚本及 open/send/poll 均为 200，存在活跃流，WebSocket 构造次数为 0。
+
+## 0.1.6 不复用上游连接的 Nginx 反代
+
+独立测试环境：官方 npm DSH `0.3.0-rc.3`、`dsh-web-startup-auth@0.1.18`、Node 24.24、Nginx 1.26.3。Nginx 以 `proxy_http_version 1.0` 和 `proxy_set_header Connection close` 连接 DSH，确保相邻请求使用不同的上游 TCP；保留原 Host，未启用上游 keepalive。未接触生产部署或模型凭证。
+
+| 测试 | 结果 |
+| --- | --- |
+| 0.1.5 | `open` 200；上游连接关闭后 `activeSessions: 0`、`closedReasons.peer-disposed: 1`；随后 `send` 和 `poll` 均为 410 `missing-session` |
+| 0.1.6 | 新 TCP 上 `send` 和 `poll` 均为 200，收到宿主的设备在线事件 |
+| Chromium 禁用 WebSocket | 登入后活跃 8 条原生流，端到端测试中 WebSocket 构造数为 0 |
+| 原生终端双向流 | `terminal/attach` 收到快照，从上行写入测试文本，收到 ACK 和含标记的真实 stdout |
+| 页面连接恢复 | 从服务端关闭当前 HTTP 会话后，不刷新页面自动生成不同的会话 ID，重新建立 8 条流 |
+| 独立登记者隔离 | 另一已登录浏览器不能使用前一浏览器的传输会话（410 `peer-mismatch`） |
+| 宿主设备撤销 | 由另一个已识别设备请求退出，Token Provider 报告 `revoked`；被撤销的 Peer 直接关闭传输会话，下一次请求返回 401，另一设备保持在线 |
+| 启动认证插件退出 | 正常退出清理两类 Cookie，下一次受保护的请求返回 401 |
+
+DSH 的 WebServer 仍对每个请求运行认证。插件用 [Connection 的公开请求事实接口](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/packages/client/connection/src/rpc.ts#L97-L118) 为 `/open` 重新验证完全相同的请求事实，并使用会话的取消信号作为逻辑承载，不传入 TCP Socket；只有两次认证得到同一个 Peer 时才创建会话。已验证的原生 Token Provider [跟踪该信号](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/packages/host/authentication-token/src/login-peers.ts#L103-L129)，即使代理 TCP 关闭也保留原 Peer。显式关闭、正常的 65 秒空闲清理或插件卸载都会解除登记；凭证撤销仍由宿主杀掉 Peer，插件关闭轮询和逻辑流。后续请求必须重新通过认证，并匹配该 Peer、Cookie 与 Host；不会用 sessionId 代替鉴权。
+
+32 项 Node 测试通过，包含真实 Node HTTP 反代的不复用 TCP、原 Peer 保留、逻辑承载释放、认证拒绝和既有传输回归。同配置下另用官方 DSH `0.2.2-rc.5` 验证旧路径：登录后脚本和 open/send/poll 均为 200，活跃 5 条流，失败数和 WebSocket 构造数为 0。

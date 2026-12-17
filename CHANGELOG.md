@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.1.6
+
+- 修复 DSH `0.3.0-rc.3` 在 Nginx 等反代不复用上游 TCP 时出现的 `open 200 → send/poll 410 missing-session` 重连循环。
+- HTTP 会话使用宿主认证生成的原 Peer，以会话的取消信号登记承载生命周期；继续逐请求认证并严格检查 Peer、Cookie 和 Host 绑定，保留宿主撤销。
+- 旧版 admission 路径和 DSH 版本声明保持不变。
+
 ## 0.1.5
 
 - 适配 DSH `0.3.0-rc.3` 的 WebServer 路由认证：沿用宿主已认证的 Peer，避免二次认证；旧版保留原有 admission 路径。
