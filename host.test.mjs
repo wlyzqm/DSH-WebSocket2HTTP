@@ -4,6 +4,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HttpTransport, BASE } from './host.js';
+import { apply } from './index.js';
 
 async function fixture(t, options = {}) {
   const peerAbort = new AbortController();
@@ -109,6 +110,43 @@ test('admission protects bootstrap and actions, including forged forwarding head
   assert.equal((await f.request('/open', {}, { 'Content-Type': 'text/plain' })).status, 415);
   assert.equal((await f.request('/open', {}, {}, 'GET')).status, 405);
   assert.equal((await f.request('/client.js', {}, {}, 'GET')).body, '/* bootstrap */');
+});
+
+test('registered route reuses its admitted Peer without legacy readmission', async t => {
+  const peer = { id: 'owner', signal: new AbortController().signal };
+  let route;
+  let tap;
+  let teardown;
+  await apply({
+    connection: { admit: () => assert.fail('must not reauthenticate a preadmitted request') },
+    typertGateway: {},
+    webServer: {
+      register(r) { route = r; return () => {}; },
+      tapIndex(fn) { tap = fn; return () => {}; },
+    },
+    effect(fn) { teardown = fn(); },
+  });
+  t.after(teardown);
+  assert.equal(route.auth, 'required');
+  assert.equal(route.path, BASE);
+  assert.match(tap('<head></head>'), /api\/http-transport\/client.js/);
+  const server = http.createServer((req, res) => { void route.handler(req, res, peer); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = 'http://127.0.0.1:' + server.address().port + BASE;
+  const post = (path, data) => fetch(base + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+  const script = await fetch(base + '/client.js');
+  assert.equal(script.status, 200);
+  assert.match(await script.text(), /__DSH_TRANSPORT__/);
+  const opened = await post('/open', {});
+  assert.equal(opened.status, 200);
+  const { sessionId } = await opened.json();
+  const closed = await post('/close', { sessionId });
+  assert.equal(closed.status, 200);
+  await closed.json();
 });
 
 test('sessions bind to authenticated cookie and Host but tolerate unrelated cookie rotation', async t => {

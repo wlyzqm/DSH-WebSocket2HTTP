@@ -10,7 +10,8 @@ export async function apply(ctx) {
   ctx.effect(() => {
     const route = ctx.webServer.register({
       kind: 'prefix', path: BASE,
-      handler: (req, res) => transport.handle(req, res, script),
+      auth: 'required',
+      handler: (req, res, peer) => transport.handle(req, res, script, peer),
     });
     // A blocking script must install the carrier before the stock Client starts.
     const tap = ctx.webServer.tapIndex(html => html.replace(/<head\b[^>]*>/i,

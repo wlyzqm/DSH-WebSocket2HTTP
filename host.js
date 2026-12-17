@@ -101,16 +101,19 @@ export class HttpTransport {
     }, Math.min(15_000, idleMs)).unref();
   }
 
-  async handle(req, res, script) {
+  async handle(req, res, script, admittedPeer) {
     try {
-      const admission = this.connection.admit(req);
+      // DSH 0.3 authenticates the route before dispatch. Only legacy hosts need
+      // the transport to perform admission itself.
+      const admission = admittedPeer === undefined ? this.connection.admit(req) : { peer: admittedPeer };
+      if (admittedPeer?.signal.aborted) return reply(res, 401, { error: 'authentication required or untrusted origin' });
       if ('rejection' in admission) return reply(res, admission.rejection, { error: 'authentication required or untrusted origin' });
       const action = new URL(req.url, 'http://local').pathname.slice(BASE.length);
       if (req.method === 'GET' && action === '/client.js') {
         return reply(res, 200, script, 'text/javascript; charset=utf-8');
       }
       if (req.method === 'GET' && action === '/status') {
-        return reply(res, 200, { mode: 'http-long-poll', version: '0.1.4', ...this.metrics,
+        return reply(res, 200, { mode: 'http-long-poll', version: '0.1.5', ...this.metrics,
           activeSessions: this.sessions.size,
           activeStreams: [...this.sessions.values()].reduce((n, s) => n + s.streams.size, 0) });
       }

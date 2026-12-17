@@ -101,3 +101,12 @@ printf 'DSH_HTTP_%s\n' 'DUPLEX_OK'
 ### 版本范围
 
 `engines.dsh` 定为 `>=0.2.1-rc.2 <0.3.0-0`。两端端点已实测；上界同时排除 `0.3.0` 及其预发布。在 `0.2.1-rc.5` 运行时上移除版本豁免后按新范围正常加载。
+
+
+## 0.1.5 DSH 0.3.0-rc.3
+
+在独立 `DSH_HOME` 中使用官方 npm `@deepseek-ai/dsh@0.3.0-rc.3`（Node 24.24），使用 `dsh plugin --profile web add link:<插件目录>` 安装，无版本豁免。启动 `dsh web --host 127.0.0.1 --no-open`，在 Chromium 页面启动前禁用 WebSocket。未登录请求客户端脚本返回 401；登录后脚本及 open/send/poll 请求均返回 200，状态报告为 `0.1.5`，检测到活跃流，WebSocket 构造次数为 0。32 项 Node 自动测试通过，包含旧版 admission 的现有回归覆盖及新版已认证 Peer 的传递测试。
+
+本次浏览器验收为本地隔离运行，未改动生产实例，也未重跑此前的公网反代测试。
+
+同一 Chromium 冒烟也在官方 npm `@deepseek-ai/dsh@0.2.1-rc.5` 的独立实例中通过：未登录 401，登录后脚本及 open/send/poll 均为 200，存在活跃流，WebSocket 构造次数为 0。
